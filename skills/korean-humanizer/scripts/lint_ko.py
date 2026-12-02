@@ -122,6 +122,16 @@ PATTERNS: list[Pattern] = [
         "비슷한 말을 셋 모았다면 핵심 하나나 서로 다른 사실 둘만 남겨 보세요.",
     ),
     Pattern(
+        "char_count_narration",
+        "'N 글자만 쳐서/보냈다' 글자 수 세기 서술",
+        re.compile(
+            r"((?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|\d+) ?(?:글자|자)(?:만|뿐|밖에)?\s*(?:만\s*)?"
+            r"(?:쳐|쳤|치고|써|썼|적어|적었|보내|보냈|답했|남겼|찍어|찍었|눌러)|"
+            r"(?:쳐|써|적어|보내|남겨)[^.!?\n]{0,8}(?:한|두|세|네|다섯|여섯|\d+) ?글자(?:만|뿐|밖에))"
+        ),
+        "글자 수를 세어 말하는 건 영어식 서술입니다. '한마디만 보냈다', '짧게 답했다', ''아직요.' 그게 답의 전부였다'처럼 풀고, 세어 말했다면 실제 글자 수와 맞는지 확인하세요.",
+    ),
+    Pattern(
         "grand_close",
         "과장된 맺음 후보",
         re.compile(r"(여정이 시작됩니다|모든 것이 달라집니다|잊지 못할 순간|새로운 시작입니다)"),
@@ -160,6 +170,32 @@ def lint_text(text: str) -> list[Hit]:
                         hint=pat.hint,
                     )
                 )
+    hits.extend(lint_char_counts(text))
+    hits.sort(key=lambda h: (h.line, h.column))
+    return hits
+
+
+_NUM_WORDS = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9, "열": 10}
+_QUOTED_COUNT = re.compile(
+    r"['\u2018\u201c\"]([^'\u2019\u201d\"]{1,12})['\u2019\u201d\"][^.!?\n]{0,14}?"
+    r"(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|\d+) ?글자"
+)
+
+
+def lint_char_counts(text: str) -> list[Hit]:
+    """따옴표 속 말 바로 뒤에 'N 글자'라고 쓴 곳의 N이 실제 글자 수(공백·부호 제외)와 맞는지 본다."""
+    hits: list[Hit] = []
+    for i, line in enumerate(text.splitlines(), start=1):
+        for m in _QUOTED_COUNT.finditer(line):
+            quoted = re.sub(r"[^가-힣A-Za-z0-9]", "", m.group(1))
+            said = m.group(2)
+            n = int(said) if said.isdigit() else _NUM_WORDS.get(said, -1)
+            if n != len(quoted):
+                excerpt = line.strip()
+                if len(excerpt) > 160:
+                    excerpt = excerpt[:157] + "..."
+                hits.append(Hit(i, m.start() + 1, "char_count_mismatch", "말한 글자 수가 실제와 다름", m.group(0), excerpt,
+                                f"'{m.group(1)}'은 {len(quoted)}글자입니다. 글자 수를 세어 말하는 서술 자체를 줄이는 편이 낫습니다(patterns.md 25번)."))
     return hits
 
 
@@ -233,6 +269,7 @@ SAMPLE = """오늘은 생산성에 대해 알아보겠습니다.
 손 하나가 그를 붙잡았습니다.
 더 빠르고, 더 안전하고, 더 스마트한 경험을 선사합니다.
 이제, 당신의 새로운 여정이 시작됩니다.
+민서는 '아직요', 두 글자만 쳐서 보냈다.
 """
 
 EXPECTED_CODES = {
@@ -249,6 +286,8 @@ EXPECTED_CODES = {
     "source_subject",
     "triple_list",
     "grand_close",
+    "char_count_narration",
+    "char_count_mismatch",
 }
 
 
