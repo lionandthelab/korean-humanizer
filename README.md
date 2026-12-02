@@ -166,11 +166,14 @@ python skills/korean-humanizer/scripts/lint_ko.py 원고.md
 # 여러 파일, JSON 출력
 python skills/korean-humanizer/scripts/lint_ko.py 초고.md 수정본.md --json
 
+# 한국식 이름 뒤 조사에 '이'가 맞게 붙었는지 검사 (서현이는, 서현이의 / 민서는)
+python skills/korean-humanizer/scripts/lint_ko.py 원고.md --names 서현,예린,민서
+
 # 내장 샘플로 동작 확인
 python skills/korean-humanizer/scripts/lint_ko.py --self-test
 ```
 
-잡는 유형의 예: 이중 피동, "~에 대해/있어서/통해", "가지고 있다",  복수 "들", "그녀/그것은", "~할 수 있다", AI 상투어, 명사형 끝맺음, "중요한 것은", "~이 아니라 ~입니다", 출처 주어, 세 개 나열, 과장된 맺음.
+잡는 유형의 예: 이중 피동, "~에 대해/있어서/통해", "가지고 있다",  복수 "들", "그녀/그것은", "~할 수 있다", AI 상투어, 명사형 끝맺음, "중요한 것은", "~이 아니라 ~입니다", 출처 주어, 세 개 나열, 과장된 맺음. `--names`를 주면 받침 이름 뒤 조사에 '이'가 빠진 곳도 표시합니다.
 
 ## 전후 미리보기
 

@@ -163,6 +163,48 @@ def lint_text(text: str) -> list[Hit]:
     return hits
 
 
+NAME_PARTICLES = ("에게서", "에게", "한테서", "한테", "처럼", "보다", "까지", "부터", "은", "을", "의", "과", "도", "만")
+
+
+def has_batchim(ch: str) -> bool:
+    """한글 음절의 마지막 글자에 받침이 있으면 True."""
+    code = ord(ch)
+    return 0xAC00 <= code <= 0xD7A3 and (code - 0xAC00) % 28 != 0
+
+
+def lint_names(text: str, names: list[str]) -> list[Hit]:
+    """이름 조사 후보. 받침으로 끝나는 이름은 조사 앞에 '이'가 붙어야 한다(서현이는, 서현이의).
+
+    받침이 없는 이름 뒤에 '이는/이가/이의'가 붙은 곳도 표시한다(민서이는).
+    호격(서현아), 씨(예린 씨), 조사 없는 이름(하은 엄마)은 건드리지 않는다.
+    """
+    hits: list[Hit] = []
+    part = "|".join(sorted(NAME_PARTICLES, key=len, reverse=True))
+    for name in names:
+        name = name.strip()
+        if len(name) < 2:
+            continue
+        if has_batchim(name[-1]):
+            pats = [
+                (re.compile(re.escape(name) + "(?:" + part + ")(?![가-힣])"), "이를 붙여 쓴다"),
+                (re.compile(re.escape(name) + "이(?=[ \\t]|$)"), "주격은 '이가'로 쓴다"),
+            ]
+            title = "받침 이름 뒤 조사에 '이'가 빠짐"
+        else:
+            pats = [(re.compile(re.escape(name) + "이(?:는|가|의|를|도|만|와|에게|한테)(?![가-힣])"), "받침이 없는 이름에는 '이'를 붙이지 않는다")]
+            title = "받침 없는 이름에 '이'가 붙음"
+        for i, line in enumerate(text.splitlines(), start=1):
+            for rx, how in pats:
+                for m in rx.finditer(line):
+                    excerpt = line.strip()
+                    if len(excerpt) > 160:
+                        excerpt = excerpt[:157] + "..."
+                    hits.append(Hit(i, m.start() + 1, "name_particle", title, m.group(0), excerpt,
+                                    f"{name}: {how}. 외국·옛 인물 이름과 어른 호칭은 예외."))
+    hits.sort(key=lambda h: (h.line, h.column))
+    return hits
+
+
 def format_text(hits: list[Hit], path: str) -> str:
     if not hits:
         return f"{path}: 표시할 후보가 없습니다."
@@ -242,6 +284,12 @@ def self_test() -> int:
         print("self-test 실패. 확장 유형이 샘플에서 안 잡혔습니다:", ", ".join(missing_extra), file=sys.stderr)
         print(format_text(hits, "<sample>"))
         return 1
+    # 이름 조사: 받침 이름은 '이'가 붙어야 하고, 받침 없는 이름에는 붙지 않는다.
+    bad = lint_names("서현의 바구니. 예린은 노트를 폈다. 예린이 물었다. 민서이는 웃었다.", ["서현", "예린", "민서"])
+    good = lint_names("서현이의 바구니. 예린이는 노트를 폈다. 예린이가 물었다. 민서는 웃었다. 서현아, 예린 씨, 하은 엄마.", ["서현", "예린", "민서", "하은"])
+    if len(bad) != 4 or good:
+        print(f"self-test 실패. 이름 조사 검사가 어긋났습니다. 잘못된 문장 {len(bad)}/4건, 맞는 문장 {len(good)}/0건.", file=sys.stderr)
+        return 1
     print(f"self-test 통과. 샘플 {len(SAMPLE.splitlines())}줄에서 후보 {len(hits)}건.")
     shown: set[str] = set()
     for h in hits:
@@ -258,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("paths", nargs="*", help="검사할 텍스트 파일")
     parser.add_argument("--json", action="store_true", help="JSON으로 출력")
+    parser.add_argument("--names", default="", help="쉼표로 구분한 한국식 이름(예: 서현,유진,민서). 이름 뒤 조사에 '이'가 맞게 붙었는지 검사")
     parser.add_argument("--self-test", action="store_true", help="내장 샘플로 동작을 확인")
     args = parser.parse_args(argv)
 
@@ -277,7 +326,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"파일이 없습니다: {path}", file=sys.stderr)
             any_missing = True
             continue
-        hits = lint_text(path.read_text(encoding="utf-8"))
+        body = path.read_text(encoding="utf-8")
+        hits = lint_text(body)
+        if args.names:
+            hits = sorted(hits + lint_names(body, args.names.split(",")), key=lambda h: (h.line, h.column))
         if args.json:
             for h in hits:
                 row = asdict(h)
