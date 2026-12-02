@@ -60,9 +60,9 @@ PATTERNS: list[Pattern] = [
     ),
     Pattern(
         "pronoun",
-        "그녀 / 그것은 / 이것이",
-        re.compile(r"(그녀는|그녀가|그녀를|그녀도|그녀의|그녀는|그것은|그것이 |이것을 |이것은|이것이 )"),
-        "'그녀', '그것은', '이것이'는 번역투로 남기 쉽습니다. 이름을 쓰거나 주어를 생략해 보세요. '그는'은 자연스러울 수 있어 자동 검사에서는 건너뜁니다.",
+        "그녀 / 그것은 / 이것이 / 그를",
+        re.compile(r"(그녀는|그녀가|그녀를|그녀도|그녀의|그녀는|그것은|그것이 |이것을 |이것은|이것이 |그를 )"),
+        "'그녀', '그것은', '이것이', '그를'은 번역투로 남기 쉽습니다. 이름을 쓰거나 주어를 생략해 보세요. 한 사람만 따라가는 문장의 '그는'은 자연스러울 수 있어 자동 검사에서는 건너뜁니다.",
     ),
     Pattern(
         "cando",
@@ -83,8 +83,11 @@ PATTERNS: list[Pattern] = [
     Pattern(
         "noun_ending",
         "명사형 끝맺음",
-        re.compile(r"([가-힣]+는 자리입니다|[가-힣]+는 순간입니다|[가-힣]+는 것입니다|[가-힣]+는 셈입니다)"),
-        "명사로 멈추지 말고 동사로 끝내 보세요.",
+        re.compile(
+            r"([가-힣]+는 자리입니다|[가-힣]+는 순간입니다|[가-힣]+는 것입니다|[가-힣]+는 셈입니다|"
+            r"다는 것이다|라는 것이다|는 것이다|다는 것입니다)"
+        ),
+        "명사로 멈추지 말고 동사로 끝내 보세요. 평어체 '~는 것이다'도 같은 버릇입니다.",
     ),
     Pattern(
         "what_matters",
@@ -101,8 +104,13 @@ PATTERNS: list[Pattern] = [
     Pattern(
         "source_subject",
         "출처 주어 후보",
-        re.compile(r"(에는.{0,60}전합니다|에 따르면|기록에는|연감에는|보고서에 따르면)"),
-        "문헌·기관을 주어로 세우지 말고, 사람 주어나 '~고 합니다'로 풀어 보세요.",
+        re.compile(
+            r"(에는.{0,60}전합니다|에 따르면|기록에는|연감에는|보고서에 따르면|"
+            r"(?:경전|복음서|성경|기록|연감|보고서|책|글|문헌|논문|기사|연구|옛글)"
+            r"(?:는|은|에는|에서는).{0,60}(?:말합니다|말한다|전합니다|전한다|적습니다|적는다)|"
+            r"(?<![래께])서(?:는|은).{0,60}(?:말합니다|말한다|전합니다|전한다))"
+        ),
+        "문헌·기관을 주어로 세우지 말고, 사람 주어나 '~고 합니다', '~에서는'으로 풀어 보세요.",
     ),
     Pattern(
         "triple_list",
@@ -178,6 +186,9 @@ SAMPLE = """오늘은 생산성에 대해 알아보겠습니다.
 중요한 것은, 그 다음 손입니다.
 속도가 문제가 아니라, 방향이었습니다.
 시 연감에는 그해 공장이 두 번 문을 닫았다고 전합니다.
+그 책은 이 자리를 아무에게나 선물로 준다고 말한다.
+좋은 생각은 좋은 일을 끌어온다는 것이다.
+손 하나가 그를 붙잡았습니다.
 더 빠르고, 더 안전하고, 더 스마트한 경험을 선사합니다.
 이제, 당신의 새로운 여정이 시작됩니다.
 """
@@ -212,6 +223,24 @@ def self_test() -> int:
     deul_false = [h for h in false if h.code == "plural_deul"]
     if deul_false:
         print("self-test 실패. '만들기'를 복수 '들'로 오인했습니다.", file=sys.stderr)
+        return 1
+    # 확장한 출처 주어, 평어체 명사 끝맺음, '그를'이 샘플에서 잡혀야 한다.
+    needed = {
+        ("source_subject", "그 책은"),
+        ("noun_ending", "다는 것이다"),
+        ("pronoun", "그를 "),
+    }
+    found_pairs = {(h.code, h.match) for h in hits}
+    # match may be longer than the hint stem; accept startswith
+    missing_extra = []
+    for code, stem in needed:
+        if not any(h.code == code and h.match.startswith(stem.rstrip()) or (h.code == code and stem in (h.match + h.excerpt)) for h in hits):
+            # simpler: any hit of that code whose match or excerpt contains the stem
+            if not any(h.code == code and stem in (h.match + " " + h.excerpt) for h in hits):
+                missing_extra.append(f"{code}:{stem}")
+    if missing_extra:
+        print("self-test 실패. 확장 유형이 샘플에서 안 잡혔습니다:", ", ".join(missing_extra), file=sys.stderr)
+        print(format_text(hits, "<sample>"))
         return 1
     print(f"self-test 통과. 샘플 {len(SAMPLE.splitlines())}줄에서 후보 {len(hits)}건.")
     shown: set[str] = set()
