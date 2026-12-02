@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""한국어 원고에서 흔한 번역투·AI투 후보를 줄 번호와 함께 표시한다.
+
+의존성 없이 표준 라이브러리만 쓴다. 표시된 줄은 후보일 뿐이며,
+문맥에 맞으면 남겨 두어도 된다. 의미 판단은 이 스크립트가 하지 않는다.
+
+사용:
+  python lint_ko.py 원고.md
+  python lint_ko.py 원고.md --json
+  python lint_ko.py --self-test
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Pattern:
+    code: str
+    title: str
+    regex: re.Pattern[str]
+    hint: str
+
+
+# '들'이 다음 한글(만들기, 들이다 등)의 일부면 잡지 않는다.
+_DEUL = re.compile(
+    r"([가-힣]{1,12}들(?=(?:은|이|을|를|의|에게|께|과|와|도|만|까지|부터|처럼|보다|로|으로)?(?:\s|[.,!?…\"'”’)\]]|$)))"
+)
+
+PATTERNS: list[Pattern] = [
+    Pattern(
+        "double_passive",
+        "이중 피동",
+        re.compile(r"(되어지|되어져|보여지|보여져|열려지|쓰여지|바뀌어지)"),
+        "'되어지다', '보여지다'처럼 피동이 겹치면 단일한 능동·피동으로 줄여 보세요.",
+    ),
+    Pattern(
+        "about_through",
+        "~에 대해/있어서/통해",
+        re.compile(r"(에 대해(서)?|에 있어서|을 통해|를 통해)"),
+        "전치사처럼 붙은 말을 빼고, 동사에 목적어를 바로 붙여 보세요.",
+    ),
+    Pattern(
+        "have_gada",
+        "가지다/갖다 직역",
+        re.compile(r"(가지고 있|갖고 있|가질 수 있)"),
+        "'있다', '이다', 또는 구체 동사로 바꿀 수 있는지 보세요.",
+    ),
+    Pattern(
+        "plural_deul",
+        "복수 '들' 남용 후보",
+        _DEUL,
+        "복수가 이미 보이면 '들'을 빼도 되는지 보세요. 필요한 강조면 남겨 두세요.",
+    ),
+    Pattern(
+        "pronoun",
+        "그녀 / 그것은 / 이것이",
+        re.compile(r"(그녀는|그녀가|그녀를|그녀도|그녀의|그녀는|그것은|그것이 |이것을 |이것은|이것이 )"),
+        "'그녀', '그것은', '이것이'는 번역투로 남기 쉽습니다. 이름을 쓰거나 주어를 생략해 보세요. '그는'은 자연스러울 수 있어 자동 검사에서는 건너뜁니다.",
+    ),
+    Pattern(
+        "cando",
+        "~할 수 있다 남발 후보",
+        re.compile(r"(할 수 있|하실 수 있|될 수 있|을 수 있|를 수 있)"),
+        "기능·권유·가능성을 구분해, 더 짧은 동사로 바꿀 수 있는지 보세요.",
+    ),
+    Pattern(
+        "ai_cliche",
+        "AI 상투어·빈 수식",
+        re.compile(
+            r"(매우|다양한|효과적인|혁신적인|최적의|핵심적인|탁월한|더욱|"
+            r"결론적으로|인사이트|가치 있는|중요한 것은|잊지 못할|"
+            r"새로운 여정|모든 것을 바꾸)"
+        ),
+        "빈 수식을 빼거나, 구체적인 사실 하나로 바꿔 보세요.",
+    ),
+    Pattern(
+        "noun_ending",
+        "명사형 끝맺음",
+        re.compile(r"([가-힣]+는 자리입니다|[가-힣]+는 순간입니다|[가-힣]+는 것입니다|[가-힣]+는 셈입니다)"),
+        "명사로 멈추지 말고 동사로 끝내 보세요.",
+    ),
+    Pattern(
+        "what_matters",
+        "'중요한 것은' 구문",
+        re.compile(r"중요한 것은"),
+        "평서문으로 풀어 보세요. 예: '눈여겨볼 건 ~입니다'.",
+    ),
+    Pattern(
+        "not_but",
+        "'~이 아니라 ~' 대구",
+        re.compile(r"(이 아니라|가 아니라).{0,24}(이었습니다|였습니다|입니다)"),
+        "not A but B 뼈대를 평서문으로 풀어 보세요.",
+    ),
+    Pattern(
+        "source_subject",
+        "출처 주어 후보",
+        re.compile(r"(에는.{0,60}전합니다|에 따르면|기록에는|연감에는|보고서에 따르면)"),
+        "문헌·기관을 주어로 세우지 말고, 사람 주어나 '~고 합니다'로 풀어 보세요.",
+    ),
+    Pattern(
+        "triple_list",
+        "세 개 나열 후보",
+        re.compile(
+            r"(더 [가-힣]+고,\s*더 [가-힣]+고,\s*더 [가-힣]+|"
+            r"[가-힣]+하고,\s*[가-힣]+하고,\s*[가-힣]+하는)"
+        ),
+        "비슷한 말을 셋 모았다면 핵심 하나나 서로 다른 사실 둘만 남겨 보세요.",
+    ),
+    Pattern(
+        "grand_close",
+        "과장된 맺음 후보",
+        re.compile(r"(여정이 시작됩니다|모든 것이 달라집니다|잊지 못할 순간|새로운 시작입니다)"),
+        "평범한 다음 행동이나, 앞에서 이미 한 말로 닫아 보세요.",
+    ),
+]
+
+
+@dataclass
+class Hit:
+    line: int
+    column: int
+    code: str
+    title: str
+    match: str
+    excerpt: str
+    hint: str
+
+
+def lint_text(text: str) -> list[Hit]:
+    hits: list[Hit] = []
+    for i, line in enumerate(text.splitlines(), start=1):
+        for pat in PATTERNS:
+            for m in pat.regex.finditer(line):
+                excerpt = line.strip()
+                if len(excerpt) > 160:
+                    excerpt = excerpt[:157] + "..."
+                hits.append(
+                    Hit(
+                        line=i,
+                        column=m.start() + 1,
+                        code=pat.code,
+                        title=pat.title,
+                        match=m.group(0),
+                        excerpt=excerpt,
+                        hint=pat.hint,
+                    )
+                )
+    return hits
+
+
+def format_text(hits: list[Hit], path: str) -> str:
+    if not hits:
+        return f"{path}: 표시할 후보가 없습니다."
+    out = [f"{path}: 후보 {len(hits)}건"]
+    for h in hits:
+        out.append(
+            f"  {h.line}:{h.column}  [{h.code}] {h.title}  «{h.match}»\n"
+            f"         {h.excerpt}\n"
+            f"         → {h.hint}"
+        )
+    return "\n".join(out)
+
+
+SAMPLE = """오늘은 생산성에 대해 알아보겠습니다.
+결과는 화면에 보여지게 됩니다.
+이 제품은 세 가지 기능을 가지고 있습니다.
+사용자들은 설정들을 변경할 수 있습니다.
+그녀는 문을 열었습니다. 그것은 첫 결정이었습니다.
+매우 다양한 상황에서 효과적인 결과를 제공합니다.
+둘은 내일 일을 나누는 자리입니다.
+중요한 것은, 그 다음 손입니다.
+속도가 문제가 아니라, 방향이었습니다.
+시 연감에는 그해 공장이 두 번 문을 닫았다고 전합니다.
+더 빠르고, 더 안전하고, 더 스마트한 경험을 선사합니다.
+이제, 당신의 새로운 여정이 시작됩니다.
+"""
+
+EXPECTED_CODES = {
+    "about_through",
+    "double_passive",
+    "have_gada",
+    "plural_deul",
+    "pronoun",
+    "cando",
+    "ai_cliche",
+    "noun_ending",
+    "what_matters",
+    "not_but",
+    "source_subject",
+    "triple_list",
+    "grand_close",
+}
+
+
+def self_test() -> int:
+    hits = lint_text(SAMPLE)
+    found = {h.code for h in hits}
+    missing = sorted(EXPECTED_CODES - found)
+    if missing:
+        print("self-test 실패. 잡히지 않은 유형:", ", ".join(missing), file=sys.stderr)
+        print(format_text(hits, "<sample>"))
+        return 1
+    # '만들기' 안의 '들'은 잡히면 안 된다.
+    false = lint_text("천구백이십 년대에 기계를 만들기 시작했습니다.")
+    deul_false = [h for h in false if h.code == "plural_deul"]
+    if deul_false:
+        print("self-test 실패. '만들기'를 복수 '들'로 오인했습니다.", file=sys.stderr)
+        return 1
+    print(f"self-test 통과. 샘플 {len(SAMPLE.splitlines())}줄에서 후보 {len(hits)}건.")
+    shown: set[str] = set()
+    for h in hits:
+        if h.code in shown:
+            continue
+        shown.add(h.code)
+        print(f"  {h.line}:{h.column} [{h.code}] «{h.match}»")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="한국어 원고의 번역투·AI투 후보를 줄 번호와 함께 표시합니다."
+    )
+    parser.add_argument("paths", nargs="*", help="검사할 텍스트 파일")
+    parser.add_argument("--json", action="store_true", help="JSON으로 출력")
+    parser.add_argument("--self-test", action="store_true", help="내장 샘플로 동작을 확인")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        return self_test()
+
+    if not args.paths:
+        parser.print_help()
+        return 2
+
+    all_hits: list[dict] = []
+    any_missing = False
+    texts_out: list[str] = []
+    for raw in args.paths:
+        path = Path(raw)
+        if not path.is_file():
+            print(f"파일이 없습니다: {path}", file=sys.stderr)
+            any_missing = True
+            continue
+        hits = lint_text(path.read_text(encoding="utf-8"))
+        if args.json:
+            for h in hits:
+                row = asdict(h)
+                row["file"] = str(path)
+                all_hits.append(row)
+        else:
+            texts_out.append(format_text(hits, str(path)))
+
+    if args.json:
+        json.dump(all_hits, sys.stdout, ensure_ascii=False, indent=2)
+        sys.stdout.write("\n")
+    else:
+        print("\n\n".join(texts_out))
+
+    return 1 if any_missing else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
